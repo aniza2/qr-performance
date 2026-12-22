@@ -2,7 +2,7 @@
 // Кэширует только файлы страницы (same-origin GET). Запросы к Яндекс OAuth,
 // Яндекс Диску и ссылкам на скачивание идут напрямую в сеть и не кэшируются.
 
-const CACHE_NAME = "perf-web-shell-v3";
+const CACHE_NAME = "perf-web-shell-v4";
 
 const SHELL = [
   "./",

@@ -128,12 +128,15 @@ export class YaDisk {
    * OAuth-токеном, что и исходный запрос (заголовок Authorization: OAuth <token>).
    * При редиректе на *.storage.yandex.net браузер сам убирает Authorization
    * при смене origin — подписанная ссылка на хранилище работает без него.
+   * referrerPolicy: "no-referrer" обязателен: downloader.disk.yandex.ru
+   * отклоняет запросы с чужим Referer (403 без CORS-заголовков).
    */
   async download(href, onProgress) {
     let res;
     try {
       res = await fetch(href, {
         headers: { Authorization: "OAuth " + this.token },
+        referrerPolicy: "no-referrer",
       });
     } catch (e) {
       throw new DiskError("Не удалось скачать файл с Диска (нет связи или запрос заблокирован браузером).", 0, "network", "network");
