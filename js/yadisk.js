@@ -180,11 +180,11 @@ export class YaDisk {
   }
 
   /**
-   * Ищет самую свежую папку с датой (ГГГГ_ММ_ДД) внутри rootPath,
-   * в которой прямо лежат файлы .db. Возвращает все .db-файлы этой папки.
+   * Все папки с датами (ГГГГ_ММ_ДД) внутри rootPath — от новых к старым.
+   * Возвращает [{ name, path }].
    */
-  async findLatestDayFolder(rootPath) {
-    const root = normalizeRootPath(rootPath);
+  async listDayFolders(rootPath) {
+    const root = normalizeRootPath(rootPath || "/");
     if (!root) throw new NoDataError("Не указана папка на Яндекс Диске.");
     const items = await this.listFolder(root);
     const dayRe = /^(\d{4})_(\d{2})_(\d{2})$/;
@@ -197,31 +197,50 @@ export class YaDisk {
       return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
     });
     dayFolders.sort((a, b) => String(b.name).localeCompare(String(a.name)));
-    if (!dayFolders.length) {
+    return dayFolders.map((dir) => ({
+      name: String(dir.name),
+      path: dir.path || joinPath(root, String(dir.name)),
+    }));
+  }
+
+  /**
+   * Все .db-файлы выбранной папки с датой (файлы лежат прямо в ней).
+   * Возвращает { folder, folderPath, files }.
+   */
+  async listDayFolder(dir) {
+    const folder = String((dir && dir.name) || "");
+    const dirPath = (dir && dir.path) || joinPath("/", folder);
+    const children = await this.listFolder(dirPath);
+    const files = children
+      .filter((it) => it && it.type === "file" && /\.db$/i.test(String(it.name || "")))
+      .map((it) => ({
+        name: String(it.name),
+        path: it.path || joinPath(dirPath, String(it.name)),
+        size: Number(it.size) || 0,
+        modified: it.modified ? String(it.modified) : "",
+        md5: it.md5 ? String(it.md5) : "",
+      }));
+    files.sort((a, b) => a.name.localeCompare(b.name));
+    return { folder, folderPath: dirPath, files };
+  }
+
+  /**
+   * Ищет самую свежую папку с датой (ГГГГ_ММ_ДД) внутри rootPath,
+   * в которой прямо лежат файлы .db. Возвращает все .db-файлы этой папки.
+   */
+  async findLatestDayFolder(rootPath) {
+    const root = normalizeRootPath(rootPath || "/");
+    const folders = await this.listDayFolders(root);
+    if (!folders.length) {
       throw new NoDataError(`В папке «${root}» нет папок с датами вида ГГГГ_ММ_ДД (например, 2026_12_22).`);
     }
-
-    for (const dir of dayFolders) {
-      const dirPath = dir.path || joinPath(root, String(dir.name));
-      const children = await this.listFolder(dirPath);
-      const files = children
-        .filter((it) => it && it.type === "file" && /\.db$/i.test(String(it.name || "")))
-        .map((it) => ({
-          name: String(it.name),
-          path: it.path || joinPath(dirPath, String(it.name)),
-          size: Number(it.size) || 0,
-          modified: it.modified ? String(it.modified) : "",
-          md5: it.md5 ? String(it.md5) : "",
-        }));
-      files.sort((a, b) => a.name.localeCompare(b.name));
-      if (files.length) {
-        return { folder: String(dir.name), folderPath: dirPath, files };
-      }
+    for (const dir of folders) {
+      const res = await this.listDayFolder(dir);
+      if (res.files.length) return res;
     }
-
-    const names = dayFolders.slice(0, 3).map((d) => d.name).join(", ");
+    const names = folders.slice(0, 3).map((d) => d.name).join(", ");
     throw new NoDataError(
-      `В папках с датами (${names}${dayFolders.length > 3 ? ", …" : ""}) нет файлов .db.`
+      `В папках с датами (${names}${folders.length > 3 ? ", …" : ""}) нет файлов .db.`
     );
   }
 }

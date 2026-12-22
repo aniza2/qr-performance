@@ -13,6 +13,7 @@ import {
   fmtDayTime,
   fmtDuration,
   fmtTimeSpan,
+  fmtWorkTime,
   fmtClock,
 } from "./perf.js";
 import * as oauth from "./oauth.js";
@@ -21,7 +22,6 @@ import {
   AuthError,
   DiskNotFoundError,
   NoDataError,
-  normalizeRootPath,
 } from "./yadisk.js";
 import { readBoxRows } from "./db.js";
 import * as cache from "./cache.js";
@@ -67,9 +67,10 @@ function loadSettings() {
   let s = {};
   try { s = JSON.parse(safeGet(localStorage, SETTINGS_KEY) || "null") || {}; } catch (e) { s = {}; }
   const cfg = window.APP_CONFIG || {};
-  const clientId = String(s.clientId != null ? s.clientId : (cfg.CLIENT_ID || "")).trim();
-  const rootPath = normalizeRootPath(s.rootPath != null ? s.rootPath : (cfg.ROOT_PATH || ""));
-  return { clientId, rootPath };
+  const savedId = String(s.clientId != null ? s.clientId : "").trim();
+  const clientId = savedId || String(cfg.CLIENT_ID || "").trim();
+  // Папки с датами и файлы .db всегда лежат в корне Диска; выбор папки — в списке «Папка».
+  return { clientId, rootPath: "/" };
 }
 
 function loadView() {
@@ -89,8 +90,10 @@ function saveView() {
 
 const state = {
   clientId: "",
-  rootPath: "",
-  rootKey: "",
+  rootPath: "/",
+  rootKey: "/",
+  folders: [],
+  selectedFolder: "",
   windowN: PERF_DEFAULT_WINDOW,
   showMa: true,
   selectedPallet: PERF_ALL_PALLETS,
@@ -255,7 +258,6 @@ function showSetup(message, opts = {}) {
   hideBanner();
   $("settingsModal").hidden = true;
   $("inputClientIdSetup").value = state.clientId || "";
-  $("inputRootPathSetup").value = state.rootPath || "";
   updateRedirectUris();
   setBoxMessage("setupMessage", message || "", !!opts.info);
 }
@@ -271,7 +273,6 @@ function showMain() {
 
 function openSettings() {
   $("inputClientId").value = state.clientId || "";
-  $("inputRootPath").value = state.rootPath || "";
   updateRedirectUris();
   setBoxMessage("settingsMessage", "", false);
   $("settingsModal").hidden = false;
@@ -368,6 +369,34 @@ function updateStatus() {
   el.textContent = text;
 }
 
+function renderFolderSelect(effective) {
+  const sel = $("selFolder");
+  if (!sel) return;
+  const names = state.folders.map((f) => f.name);
+  let cur = effective || state.selectedFolder || (state.meta && state.meta.folder) || "";
+  sel.textContent = "";
+  const list = names.slice();
+  if (cur && !list.includes(cur)) list.unshift(cur);
+  if (!list.length) {
+    const o = document.createElement("option");
+    o.value = "";
+    o.textContent = "Загрузка…";
+    sel.appendChild(o);
+    sel.disabled = true;
+    return;
+  }
+  if (!cur) cur = list[0];
+  for (const name of list) {
+    const o = document.createElement("option");
+    o.value = name;
+    o.textContent = name;
+    sel.appendChild(o);
+  }
+  sel.value = cur;
+  // Выбирать другую папку можно, только когда список папок получен с Диска.
+  sel.disabled = names.length === 0;
+}
+
 function renderPalletSelect() {
   const sel = $("selPallet");
   sel.textContent = "";
@@ -412,11 +441,15 @@ function renderLegend() {
     const sub = document.createElement("div");
     sub.className = "legend-sub";
     sub.textContent = `коробок: ${s.count}, ср.: ${s.avg.toFixed(0)} кор/ч`;
+    const subTime = document.createElement("div");
+    subTime.className = "legend-sub";
+    subTime.textContent = `время: ${fmtWorkTime(s.total)}`;
     const sub2 = document.createElement("div");
     sub2.className = "legend-sub";
     sub2.textContent = fmtTimeSpan(s.firstTs, s.endTs);
     txt.appendChild(name);
     txt.appendChild(sub);
+    txt.appendChild(subTime);
     txt.appendChild(sub2);
     b.appendChild(txt);
     b.addEventListener("click", () => {
@@ -514,6 +547,7 @@ function applySnapshot(snap, opts = {}) {
     fromCache: !!opts.fromCache,
     complete: !!opts.complete,
   };
+  renderFolderSelect(snap.folder || "");
   applyData(data);
 }
 
@@ -528,6 +562,52 @@ function setPalletFilter(p) {
   renderPalletSelect();
   renderLegend();
   updateStatus();
+}
+
+// ---------- выбор папки с датой ----------
+
+function setFolderFilter(name) {
+  const folder = String(name || "");
+  if (!folder) return;
+  const shown = (state.meta && state.meta.folder) || "";
+  if (folder === shown) {
+    // Выбрана та же папка, что уже показана: закрепляем выбор.
+    state.selectedFolder = folder;
+    renderFolderSelect(folder);
+    return;
+  }
+  state.selectedFolder = folder;
+  appGen++;
+  state.refreshing = false;
+  state.refreshQueued = false;
+  if (state.retryTimer) {
+    clearTimeout(state.retryTimer);
+    state.retryTimer = null;
+  }
+  state.data = null;
+  state.meta = null;
+  state.stats = [];
+  state.planKey = "";
+  state.rootKeyForData = "";
+  state.rowsByFile = null;
+  state.complete = false;
+  state.selectedPallet = PERF_ALL_PALLETS;
+  state.selectedItem = null;
+  state.lastCheckedAt = 0;
+  state.lastError = "";
+  chart.clear();
+  hideDetails();
+  hideBanner();
+  hideChartLoader();
+  hideChartMessage();
+  setTopProgress(false);
+  renderPalletSelect();
+  renderLegend();
+  renderFolderSelect(folder);
+  updateHeader();
+  updateStatus();
+  updateRefreshButton();
+  refresh({ manual: true });
 }
 
 // ---------- окно среднего ----------
@@ -622,7 +702,7 @@ async function refresh(opts = {}) {
     return;
   }
   if (!state.clientId || !state.rootKey) {
-    showSetup("Укажите Client ID и папку на Диске.");
+    showSetup("Укажите Client ID приложения, затем нажмите «Войти через Яндекс».");
     return;
   }
   state.refreshing = true;
@@ -652,14 +732,48 @@ async function refresh(opts = {}) {
       throw new AuthError("Сессия входа истекла. Войдите через Яндекс ещё раз.");
     }
     const disk = new YaDisk(token);
-    const found = await disk.findLatestDayFolder(state.rootKey);
+    const folders = await disk.listDayFolders(state.rootKey);
     if (gen !== appGen) return;
+    state.folders = folders;
+    state.lastCheckedAt = Date.now();
+    if (!folders.length) {
+      renderFolderSelect();
+      throw new NoDataError("В корне Яндекс Диска нет папок с датами вида ГГГГ_ММ_ДД (например, 2026_12_22).");
+    }
+
+    // Если пользователь выбрал папку вручную — берём её (если она ещё есть в корне).
+    let wanted = null;
+    if (state.selectedFolder) {
+      wanted = folders.find((d) => d.name === state.selectedFolder) || null;
+      if (!wanted) state.selectedFolder = "";
+    }
+
+    let found = null;
+    if (wanted) {
+      found = await disk.listDayFolder(wanted);
+      if (gen !== appGen) return;
+    } else {
+      // По умолчанию — самая свежая папка, в которой есть файлы .db.
+      for (const dir of folders) {
+        const res = await disk.listDayFolder(dir);
+        if (gen !== appGen) return;
+        if (res.files.length) { found = res; break; }
+      }
+      if (!found) {
+        renderFolderSelect(folders[0].name);
+        const names = folders.slice(0, 3).map((d) => d.name).join(", ");
+        throw new NoDataError(`В папках с датами (${names}${folders.length > 3 ? ", …" : ""}) нет файлов .db.`);
+      }
+    }
+    renderFolderSelect(found.folder);
+    if (!found.files.length) {
+      throw new NoDataError(`В папке ${found.folder} нет файлов .db.`);
+    }
     const files = found.files;
     const planKey = buildPlanKey(found.folder, files);
-    state.lastCheckedAt = Date.now();
 
     // 1. Эти же данные уже показаны и подтверждены — ничего не делаем.
-    if (hadData && state.complete && state.planKey === planKey) {
+    if (hadData && state.complete && state.planKey === planKey && state.meta && state.meta.folder === found.folder) {
       hideBanner();
       state.lastError = "";
       if (state.meta) state.meta.fromCache = false;
@@ -668,7 +782,7 @@ async function refresh(opts = {}) {
 
     const cached = await cache.getSnapshot();
     if (gen !== appGen) return;
-    const cacheUsable = !!(cached && cached.rootKey === state.rootKey &&
+    const cacheUsable = !!(cached && cached.rootKey === state.rootKey && cached.folder === found.folder &&
       Array.isArray(cached.items) && cached.items.length > 0);
 
     // 2. Полный снимок этих же данных уже есть в кэше — скачивать не нужно.
@@ -834,10 +948,11 @@ async function refresh(opts = {}) {
       } else {
         hideChartLoader();
         setChartMessage(e.message);
-        scheduleRetry(30000);
+        // Если папка выбрана вручную и в ней нет .db — повтор не нужен.
+        if (!state.selectedFolder) scheduleRetry(30000);
       }
     } else if (e instanceof DiskNotFoundError) {
-      const msg = `Папка «${state.rootKey}» не найдена на Яндекс Диске. Проверьте путь в настройках.`;
+      const msg = "Корневая папка на Яндекс Диске не найдена.";
       state.lastError = msg;
       if (nowHasData) {
         showBanner(`${msg} Показаны ранее загруженные данные.`, "error");
@@ -892,13 +1007,16 @@ async function startApp() {
   state.complete = false;
   state.selectedPallet = PERF_ALL_PALLETS;
   state.selectedItem = null;
+  state.selectedFolder = "";
+  state.folders = [];
   state.lastCheckedAt = 0;
   state.lastError = "";
   if (state.retryTimer) {
     clearTimeout(state.retryTimer);
     state.retryTimer = null;
   }
-  state.rootKey = normalizeRootPath(state.rootPath);
+  state.rootPath = "/";
+  state.rootKey = "/";
   $("settingsModal").hidden = true;
   hideDetails();
   hideBanner();
@@ -906,6 +1024,9 @@ async function startApp() {
   hideChartMessage();
   setTopProgress(false);
   chart.clear();
+  renderFolderSelect();
+  renderPalletSelect();
+  renderLegend();
   updateRefreshButton();
   showMain();
 
@@ -927,19 +1048,14 @@ async function startApp() {
 
 async function loginFromSetup() {
   const clientId = $("inputClientIdSetup").value.trim();
-  const root = normalizeRootPath($("inputRootPathSetup").value.trim());
   if (!clientId) {
     setBoxMessage("setupMessage", "Укажите Client ID приложения из настроек oauth.yandex.ru.", false);
     return;
   }
-  if (!root) {
-    setBoxMessage("setupMessage", "Укажите папку на Диске, внутри которой лежат папки с датами (например, /Данные).", false);
-    return;
-  }
   state.clientId = clientId;
-  state.rootPath = root;
-  state.rootKey = root;
-  safeSet(localStorage, SETTINGS_KEY, JSON.stringify({ clientId: state.clientId, rootPath: state.rootPath }));
+  state.rootPath = "/";
+  state.rootKey = "/";
+  safeSet(localStorage, SETTINGS_KEY, JSON.stringify({ clientId: state.clientId, rootPath: "/" }));
   setBoxMessage("setupMessage", "", false);
   try {
     await oauth.startLogin(clientId);
@@ -950,20 +1066,15 @@ async function loginFromSetup() {
 
 function saveSettingsFromModal() {
   const clientId = $("inputClientId").value.trim();
-  const root = normalizeRootPath($("inputRootPath").value.trim());
   if (!clientId) {
     setBoxMessage("settingsMessage", "Укажите Client ID приложения.", false);
     return;
   }
-  if (!root) {
-    setBoxMessage("settingsMessage", "Укажите папку на Диске (например, /Данные).", false);
-    return;
-  }
   const clientChanged = clientId !== state.clientId;
-  const rootChanged = root !== state.rootKey || root !== state.rootPath;
   state.clientId = clientId;
-  state.rootPath = root;
-  safeSet(localStorage, SETTINGS_KEY, JSON.stringify({ clientId: state.clientId, rootPath: state.rootPath }));
+  state.rootPath = "/";
+  state.rootKey = "/";
+  safeSet(localStorage, SETTINGS_KEY, JSON.stringify({ clientId: state.clientId, rootPath: "/" }));
   $("settingsModal").hidden = true;
 
   if (clientChanged) {
@@ -972,12 +1083,9 @@ function saveSettingsFromModal() {
       clearTimeout(state.retryTimer);
       state.retryTimer = null;
     }
-    showSetup("Client ID изменён. Войдите через Яндекс заново.");
-    return;
-  }
-  if (rootChanged) {
     stopAutoRefresh();
-    startApp();
+    appGen++;
+    showSetup("Client ID изменён. Войдите через Яндекс заново.");
     return;
   }
   refresh({ manual: true });
@@ -1004,6 +1112,8 @@ async function logout() {
   state.complete = false;
   state.selectedItem = null;
   state.selectedPallet = PERF_ALL_PALLETS;
+  state.selectedFolder = "";
+  state.folders = [];
   state.lastCheckedAt = 0;
   state.lastError = "";
   chart.clear();
@@ -1012,6 +1122,9 @@ async function logout() {
   hideChartMessage();
   hideChartLoader();
   setTopProgress(false);
+  renderFolderSelect();
+  renderPalletSelect();
+  renderLegend();
   $("settingsModal").hidden = true;
   try { await cache.clearAll(); } catch (e) { /* ignore */ }
   showSetup("Вы вышли из аккаунта. Чтобы снова увидеть график, войдите через Яндекс.", { info: true });
@@ -1069,6 +1182,7 @@ function bindEvents() {
   $("btnSettingsLogout").addEventListener("click", logout);
   $("btnLogin").addEventListener("click", loginFromSetup);
 
+  $("selFolder").addEventListener("change", (e) => setFolderFilter(e.target.value));
   $("selPallet").addEventListener("change", (e) => setPalletFilter(e.target.value));
   $("inputWindow").addEventListener("input", (e) => applyWindow(e.target.value, false));
   $("inputWindow").addEventListener("change", (e) => applyWindow(e.target.value, true));
@@ -1104,8 +1218,8 @@ function bindEvents() {
 async function init() {
   const s = loadSettings();
   state.clientId = s.clientId;
-  state.rootPath = s.rootPath;
-  state.rootKey = s.rootPath;
+  state.rootPath = "/";
+  state.rootKey = "/";
   const v = loadView();
   state.windowN = v.windowN;
   state.showMa = v.showMa;
@@ -1135,8 +1249,8 @@ async function init() {
     showSetup(callbackError, { info: false });
     return;
   }
-  if (!state.clientId || !state.rootPath) {
-    showSetup("Укажите Client ID приложения и папку на Диске, затем нажмите «Войти через Яндекс».", { info: true });
+  if (!state.clientId) {
+    showSetup("Укажите Client ID приложения, затем нажмите «Войти через Яндекс».", { info: true });
     return;
   }
   if (!oauth.hasTokens()) {

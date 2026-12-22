@@ -34,6 +34,12 @@
 
   <main id="mainView" hidden>
     <div class="card controls">
+      <label class="field field-folder">
+        <span class="field-label">Папка</span>
+        <select id="selFolder" class="select" disabled>
+          <option value="">Загрузка…</option>
+        </select>
+      </label>
       <label class="field field-pallet">
         <span class="field-label">Паллета</span>
         <select id="selPallet" class="select"></select>
@@ -77,19 +83,19 @@
       </section>
 
       <aside class="card legend-card">
-        <h2>Паллеты и средние</h2>
+        <h2>Паллеты</h2>
         <div id="legend" class="legend"></div>
         <p class="hint">Нажмите на паллету, чтобы показать только её. Повторное нажатие — все паллеты.</p>
       </aside>
     </div>
     <footer class="footer">
-      Данные читаются из вашей папки на Яндекс Диске прямо в браузере. Автопроверка — каждые <span id="footerAuto">90</span> с, пока страница открыта.
+      Данные читаются из корня вашего Яндекс Диска прямо в браузере. Автопроверка — каждые <span id="footerAuto">90</span> с, пока страница открыта.
     </footer>
   </main>
 
   <section id="setupView" class="setup card" hidden>
     <h2 id="setupTitle">Подключение к Яндекс Диску</h2>
-    <p class="lead">Укажите Client ID приложения Яндекс OAuth и папку на Диске. Внутри папки должны лежать папки с датами вида <code>2026_12_22</code>, а в них — файлы <code>.db</code>.</p>
+    <p class="lead">Нажмите «Войти через Яндекс» и разрешите доступ к Диску. Данные берутся из корня Диска: папки с датами вида <code>2026_12_22</code>, внутри — файлы <code>.db</code>. Client ID уже заполнен, при необходимости его можно изменить.</p>
     <div id="setupMessage" class="form-message" hidden role="alert"></div>
     <label class="form-row">
       <span class="field-label">Client ID приложения</span>
@@ -102,10 +108,6 @@
         <button id="btnCopyRedirectSetup" class="btn" type="button">Копировать</button>
       </div>
     </div>
-    <label class="form-row">
-      <span class="field-label">Папка на Диске с папками дат</span>
-      <input id="inputRootPathSetup" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="/Данные">
-    </label>
     <div class="form-actions">
       <button id="btnLogin" class="btn primary big" type="button">Войти через Яндекс</button>
     </div>
@@ -131,10 +133,6 @@
           <button id="btnCopyRedirect" class="btn" type="button">Копировать</button>
         </div>
       </div>
-      <label class="form-row">
-        <span class="field-label">Папка на Диске с папками дат</span>
-        <input id="inputRootPath" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="/Данные">
-      </label>
       <div class="form-actions spread">
         <button id="btnSettingsLogout" class="btn danger" type="button">Выйти из аккаунта</button>
         <div class="form-actions-right">

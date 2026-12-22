@@ -115,6 +115,16 @@ export function fmtDuration(sec) {
   return `${s} сек`;
 }
 
+/** Общее время работы паллеты: "1 ч 05 мин", "45 мин" или "42 сек". */
+export function fmtWorkTime(sec) {
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (h) return `${h} ч ${pad2(m)} мин`;
+  if (m) return `${m} мин`;
+  return `${sec} сек`;
+}
+
 export function fmtTickValue(v) {
   if (Math.abs(v - Math.round(v)) < 1e-6) return String(Math.round(v));
   if (Math.abs(v * 10 - Math.round(v * 10)) < 1e-6) return v.toFixed(1);
@@ -285,6 +295,8 @@ export function palletStats(data) {
       color: data.colorMap.get(p) || "#333333",
       count,
       total,
+      // Общее время работы паллеты (сумма тактов = от первого скана до последнего).
+      workTime: total,
       avg,
       firstTs,
       endTs,

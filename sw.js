@@ -2,7 +2,7 @@
 // Кэширует только файлы страницы (same-origin GET). Запросы к Яндекс OAuth,
 // Яндекс Диску и ссылкам на скачивание идут напрямую в сеть и не кэшируются.
 
-const CACHE_NAME = "perf-web-shell-v4";
+const CACHE_NAME = "perf-web-shell-v5";
 
 const SHELL = [
   "./",
@@ -58,7 +58,7 @@ self.addEventListener("fetch", (event) => {
   // Страницы: сначала сеть (свежая версия), при отсутствии сети — кэш.
   if (req.mode === "navigate") {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: "no-cache" })
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();
@@ -72,7 +72,24 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Остальные файлы страницы: из кэша мгновенно + фоновое обновление из сети.
+  // Скрипты и стили: сначала сеть (чтобы обновления применялись с первой перезагрузки),
+  // при отсутствии сети — из кэша.
+  if (/\.(?:js|css)$/i.test(url.pathname)) {
+    event.respondWith(
+      fetch(req, { cache: "no-cache" })
+        .then((res) => {
+          if (res && res.ok && res.type === "basic") {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(req).then((r) => r || Response.error()))
+    );
+    return;
+  }
+
+  // Остальные файлы страницы (иконки и т. п.): из кэша мгновенно + фоновое обновление из сети.
   event.respondWith(
     caches.match(req).then((cached) => {
       const network = fetch(req)
