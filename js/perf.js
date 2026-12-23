@@ -5,7 +5,7 @@
 // показывается то же время, что записано в цехе.
 
 export const PERF_ALL_PALLETS = "__all__";
-export const PERF_DEFAULT_WINDOW = 10;
+export const PERF_DEFAULT_WINDOW = 100;
 
 export const PERF_PALETTE = [
   "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd",
@@ -134,20 +134,54 @@ export function fmtTickValue(v) {
 // ---------- расчёт ----------
 
 /**
+ * Название продукта из имени файла:
+ * "Масло_традиционное_82.5%_2026_12_21_082226.db" -> "Масло_традиционное_82.5%".
+ * Суффикс _ГГГГ_ММ_ДД_ЧЧММСС (дата и время) отрезается; если его нет —
+ * возвращается имя файла без расширения .db.
+ */
+export function productNameFromFile(fileName) {
+  let s = String(fileName == null ? "" : fileName).trim();
+  s = s.replace(/\.db$/i, "");
+  const m = /^(.*)_\d{4}_\d{2}_\d{2}_\d{6}$/.exec(s);
+  if (m && m[1]) return m[1];
+  return s || "Без названия";
+}
+
+/**
  * Сводит строки из всех .db-файлов в единый набор коробок и считает такты.
  *
  * fileRows — массив массивов строк [pallet_code, box_code, min_scan_time, max_scan_time]
  * (по одному массиву на файл). Одинаковые pallet_code + box_code из разных файлов
  * объединяются по MIN(первое сканирование) / MAX(последнее сканирование).
+ * fileNames (необязательно) — имена файлов, параллельно fileRows: по ним
+ * определяется название продукта для каждой паллеты.
  *
  * Такт коробки — от первого сканирования этой коробки до первого сканирования
  * следующей коробки той же паллеты; у последней коробки паллеты — до последнего
  * сканирования паллеты. Сумма тактов всех коробок паллеты равна времени
  * формирования паллеты из отчёта.
  */
-export function computePerformance(fileRows) {
+export function computePerformance(fileRows, fileNames) {
   let excluded = 0;
   const byKey = new Map();
+  // Название продукта для каждой паллеты: из первого файла (в порядке fileRows),
+  // в котором эта паллета встречается.
+  const palletNames = {};
+  if (Array.isArray(fileNames)) {
+    for (let i = 0; i < fileRows.length; i++) {
+      const rows = fileRows[i];
+      const fn = fileNames[i];
+      if (!rows || !fn) continue;
+      let pname = null;
+      for (const row of rows) {
+        const pallet = row && row[0] != null ? String(row[0]) : "";
+        if (!pallet) continue;
+        if (Object.prototype.hasOwnProperty.call(palletNames, pallet)) continue;
+        if (pname === null) pname = productNameFromFile(fn);
+        palletNames[pallet] = pname;
+      }
+    }
+  }
 
   for (const rows of fileRows) {
     if (!rows) continue;
@@ -232,9 +266,10 @@ export function computePerformance(fileRows) {
     palletNumbers.set(p, i + 1);
     colorMap.set(p, PERF_PALETTE[i % PERF_PALETTE.length]);
     palletStartTs.set(p, palletFirst.get(p));
+    if (!palletNames[p]) palletNames[p] = "Без названия";
   });
 
-  return { items, order, colorMap, palletNumbers, palletStartTs, excluded };
+  return { items, order, colorMap, palletNumbers, palletStartTs, palletNames, excluded };
 }
 
 /**

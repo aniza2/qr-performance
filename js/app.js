@@ -28,7 +28,8 @@ import * as cache from "./cache.js";
 import { PerfChart } from "./chart.js";
 
 const SETTINGS_KEY = "perf_web_settings_v1";
-const VIEW_KEY = "perf_web_view_v1";
+// v2: значение окна среднего по умолчанию изменено на 100; старые сохранённые настройки вида не используем.
+const VIEW_KEY = "perf_web_view_v2";
 const RETRY_MS = 20000;
 
 const $ = (id) => document.getElementById(id);
@@ -138,20 +139,40 @@ function hasData() {
 
 // ---------- сборка данных ----------
 
-function buildData(items, order, excluded) {
+function buildData(items, order, excluded, palletNames) {
   const colorMap = new Map();
   const palletNumbers = new Map();
   const palletStartTs = new Map();
   const ord = Array.isArray(order) ? order.slice() : [];
+  const names = new Map();
+  if (palletNames && typeof palletNames === "object") {
+    for (const [p, n] of Object.entries(palletNames)) {
+      names.set(String(p), n ? String(n) : "Без названия");
+    }
+  }
   ord.forEach((p, i) => {
     palletNumbers.set(p, i + 1);
     colorMap.set(p, PERF_PALETTE[i % PERF_PALETTE.length]);
+    if (!names.has(p)) names.set(p, "Без названия");
   });
   for (const it of items) {
     const cur = palletStartTs.get(it.pallet);
     if (cur == null || it.first < cur) palletStartTs.set(it.pallet, it.first);
   }
-  return { items, order: ord, excluded: excluded || 0, colorMap, palletNumbers, palletStartTs };
+  // Группы паллет по названию продукта (порядок групп — по первому появлению паллеты).
+  const groups = [];
+  const groupByName = new Map();
+  for (const p of ord) {
+    const name = names.get(p) || "Без названия";
+    let g = groupByName.get(name);
+    if (!g) {
+      g = { name, pallets: [] };
+      groupByName.set(name, g);
+      groups.push(g);
+    }
+    g.pallets.push(p);
+  }
+  return { items, order: ord, excluded: excluded || 0, colorMap, palletNumbers, palletStartTs, palletNames: names, groups };
 }
 
 function fileMetaKey(f) {
@@ -397,6 +418,13 @@ function renderFolderSelect(effective) {
   sel.disabled = names.length === 0;
 }
 
+function palletGroups() {
+  const groups = (state.data && state.data.groups) || [];
+  if (groups.length) return groups;
+  // запасной вариант, если данные ещё не собраны в группы
+  return state.stats.length ? [{ name: "Без названия", pallets: state.stats.map((s) => s.pallet) }] : [];
+}
+
 function renderPalletSelect() {
   const sel = $("selPallet");
   sel.textContent = "";
@@ -404,11 +432,19 @@ function renderPalletSelect() {
   all.value = PERF_ALL_PALLETS;
   all.textContent = "Все паллеты";
   sel.appendChild(all);
-  for (const s of state.stats) {
-    const o = document.createElement("option");
-    o.value = s.pallet;
-    o.textContent = `П${s.number} ${s.pallet} · ${s.count} кор. · ср. ${s.avg.toFixed(0)} кор/ч`;
-    sel.appendChild(o);
+  const byPallet = new Map(state.stats.map((s) => [s.pallet, s]));
+  for (const g of palletGroups()) {
+    const og = document.createElement("optgroup");
+    og.label = g.name;
+    for (const p of g.pallets) {
+      const s = byPallet.get(p);
+      if (!s) continue;
+      const o = document.createElement("option");
+      o.value = s.pallet;
+      o.textContent = `П${s.number} ${s.pallet} · ${s.count} кор. · ср. ${s.avg.toFixed(0)} кор/ч`;
+      og.appendChild(o);
+    }
+    if (og.children.length) sel.appendChild(og);
   }
   sel.value = state.selectedPallet;
   if (sel.value !== state.selectedPallet) sel.value = PERF_ALL_PALLETS;
@@ -424,38 +460,50 @@ function renderLegend() {
     box.appendChild(p);
     return;
   }
-  for (const s of state.stats) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "legend-item" + (state.selectedPallet === s.pallet ? " active" : "");
-    b.style.setProperty("--c", s.color);
-    b.title = "Показать только эту паллету";
-    const dot = document.createElement("span");
-    dot.className = "legend-dot";
-    b.appendChild(dot);
-    const txt = document.createElement("div");
-    txt.className = "legend-text";
-    const name = document.createElement("div");
-    name.className = "legend-name";
-    name.textContent = `П${s.number} ${s.pallet}`;
-    const sub = document.createElement("div");
-    sub.className = "legend-sub";
-    sub.textContent = `коробок: ${s.count}, ср.: ${s.avg.toFixed(0)} кор/ч`;
-    const subTime = document.createElement("div");
-    subTime.className = "legend-sub";
-    subTime.textContent = `время: ${fmtWorkTime(s.total)}`;
-    const sub2 = document.createElement("div");
-    sub2.className = "legend-sub";
-    sub2.textContent = fmtTimeSpan(s.firstTs, s.endTs);
-    txt.appendChild(name);
-    txt.appendChild(sub);
-    txt.appendChild(subTime);
-    txt.appendChild(sub2);
-    b.appendChild(txt);
-    b.addEventListener("click", () => {
-      setPalletFilter(state.selectedPallet === s.pallet ? PERF_ALL_PALLETS : s.pallet);
-    });
-    box.appendChild(b);
+  const byPallet = new Map(state.stats.map((s) => [s.pallet, s]));
+  for (const g of palletGroups()) {
+    const groupEl = document.createElement("div");
+    groupEl.className = "legend-group";
+    const title = document.createElement("div");
+    title.className = "legend-group-title";
+    title.textContent = g.name;
+    groupEl.appendChild(title);
+    for (const p of g.pallets) {
+      const s = byPallet.get(p);
+      if (!s) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "legend-item" + (state.selectedPallet === s.pallet ? " active" : "");
+      b.style.setProperty("--c", s.color);
+      b.title = "Показать только эту паллету";
+      const dot = document.createElement("span");
+      dot.className = "legend-dot";
+      b.appendChild(dot);
+      const txt = document.createElement("div");
+      txt.className = "legend-text";
+      const name = document.createElement("div");
+      name.className = "legend-name";
+      name.textContent = `П${s.number} ${s.pallet}`;
+      const sub = document.createElement("div");
+      sub.className = "legend-sub";
+      sub.textContent = `коробок: ${s.count}, ср.: ${s.avg.toFixed(0)} кор/ч`;
+      const subTime = document.createElement("div");
+      subTime.className = "legend-sub";
+      subTime.textContent = `время: ${fmtWorkTime(s.total)}`;
+      const sub2 = document.createElement("div");
+      sub2.className = "legend-sub";
+      sub2.textContent = fmtTimeSpan(s.firstTs, s.endTs);
+      txt.appendChild(name);
+      txt.appendChild(sub);
+      txt.appendChild(subTime);
+      txt.appendChild(sub2);
+      b.appendChild(txt);
+      b.addEventListener("click", () => {
+        setPalletFilter(state.selectedPallet === s.pallet ? PERF_ALL_PALLETS : s.pallet);
+      });
+      groupEl.appendChild(b);
+    }
+    box.appendChild(groupEl);
   }
 }
 
@@ -534,7 +582,7 @@ function applyData(data) {
 function applySnapshot(snap, opts = {}) {
   const items = Array.isArray(snap.items) ? snap.items : [];
   const order = Array.isArray(snap.order) ? snap.order : [];
-  const data = buildData(items, order, Number(snap.excluded) || 0);
+  const data = buildData(items, order, Number(snap.excluded) || 0, snap.palletNames || null);
   state.rootKeyForData = state.rootKey;
   state.planKey = snap.planKey || "";
   state.complete = !!opts.complete;
@@ -782,8 +830,8 @@ async function refresh(opts = {}) {
 
     const cached = await cache.getSnapshot();
     if (gen !== appGen) return;
-    const cacheUsable = !!(cached && cached.rootKey === state.rootKey && cached.folder === found.folder &&
-      Array.isArray(cached.items) && cached.items.length > 0);
+    const cacheUsable = !!(cached && cached.v === 2 && cached.rootKey === state.rootKey && cached.folder === found.folder &&
+      Array.isArray(cached.items) && cached.items.length > 0 && cached.palletNames);
 
     // 2. Полный снимок этих же данных уже есть в кэше — скачивать не нужно.
     if (cacheUsable && cached.complete && cached.planKey === planKey && cached.fileRows) {
@@ -800,6 +848,7 @@ async function refresh(opts = {}) {
     const base = (cacheUsable && cached.folder === found.folder && cached.fileRows) ? cached.fileRows : null;
     const rowsByFile = {};
     const rowsList = [];
+    const rowsNamesList = [];
     const failed = [];
     let anyDownload = false;
 
@@ -811,6 +860,7 @@ async function refresh(opts = {}) {
       if (baseRec && baseRec.metaKey === mk && Array.isArray(baseRec.rows)) {
         rowsByFile[f.name] = { metaKey: mk, rows: baseRec.rows };
         rowsList.push(baseRec.rows);
+        rowsNamesList.push(f.name);
         continue;
       }
 
@@ -860,6 +910,7 @@ async function refresh(opts = {}) {
       if (rows) {
         rowsByFile[f.name] = { metaKey: mk, rows };
         rowsList.push(rows);
+        rowsNamesList.push(f.name);
       } else {
         failed.push({ name: f.name, error: lastErr });
       }
@@ -898,8 +949,8 @@ async function refresh(opts = {}) {
 
     // 5. Успех: считаем и показываем.
     if (gen !== appGen) return;
-    const result = computePerformance(rowsList);
-    const data = buildData(result.items, result.order, result.excluded);
+    const result = computePerformance(rowsList, rowsNamesList);
+    const data = buildData(result.items, result.order, result.excluded, result.palletNames);
     const now = Date.now();
     state.rootKeyForData = state.rootKey;
     state.planKey = planKey;
@@ -917,7 +968,7 @@ async function refresh(opts = {}) {
     hideBanner();
     applyData(data);
     cache.putSnapshot({
-      v: 1,
+      v: 2,
       rootKey: state.rootKey,
       folder: found.folder,
       folderPath: found.folderPath,
@@ -928,6 +979,7 @@ async function refresh(opts = {}) {
       items: data.items,
       order: data.order,
       excluded: data.excluded,
+      palletNames: result.palletNames,
       updatedAt: now,
     });
     cache.pruneFolders([found.folder]);
@@ -1033,7 +1085,7 @@ async function startApp() {
   // Сначала показываем сохранённый снимок (если он от этой же папки) — быстрый старт.
   const cached = await cache.getSnapshot();
   if (gen !== appGen) return;
-  if (cached && cached.rootKey === state.rootKey && Array.isArray(cached.items) && cached.items.length) {
+  if (cached && cached.v === 2 && cached.rootKey === state.rootKey && Array.isArray(cached.items) && cached.items.length) {
     applySnapshot(cached, { complete: !!cached.complete, fromCache: true });
     state.lastCheckedAt = 0;
     updateHeader();
